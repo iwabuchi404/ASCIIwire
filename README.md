@@ -11,8 +11,8 @@ ASCIIwire is a text-based toolchain designed for collaborative UI design between
 ## Monorepo Structure
 
 - `packages/core`: DSL parser and ASCII renderer (shared logic).
-- `packages/cli`: CLI tool for DSL to ASCII conversion (TBD).
-- `packages/vscode`: VSCode extension for visual editing (TBD).
+- `packages/cli`: CLI tool for DSL to ASCII conversion.
+- `packages/vscode`: VSCode extension for visual editing.
 - `packages/mcp`: MCP server for AI integration (TBD).
 
 ## DSL Format (v3)
@@ -36,6 +36,8 @@ ASCIIwire uses an `@`-prefixed DSL with 2-space indentation to define structure 
 ```
 
 Element syntax: `@<kind> [key=value ...]`. Layout kinds are `vstack` / `hstack`; component kinds include `header`, `table`, `panel`, `nav`, `list`, `footer`. Sizes accept `N`, `N%`, `fill`, or `auto`.
+
+`@layer` is a floating overlay (modal/tooltip) drawn on top of its parent box, outside the normal flow: `anchor=<9-point>`, `offset=x,y`, or `anchor-to=<id>` with `place`/`place-align`.
 
 ### Rendering Output
 

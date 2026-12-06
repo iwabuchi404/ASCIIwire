@@ -8,15 +8,19 @@ export interface RenderOptions {
 }
 
 const LAYOUT_KINDS = new Set(['hstack', 'vstack']);
-const BORDERED_KINDS = new Set(['header', 'panel', 'table']);
+const BORDERED_KINDS = new Set(['header', 'panel', 'table', 'layer']);
 
 function isLayout(kind: string): boolean {
   return LAYOUT_KINDS.has(kind);
 }
 
+function isLayer(node: DSLNode): boolean {
+  return node.kind === 'layer';
+}
+
 function isBordered(node: DSLNode): boolean {
   if (BORDERED_KINDS.has(node.kind)) return true;
-  // unknown / layer / grid render as dotted default boxes
+  // unknown / grid render as dotted default boxes
   return !isLayout(node.kind) && !['nav', 'list', 'footer'].includes(node.kind);
 }
 
@@ -84,6 +88,18 @@ class Canvas {
     }
   }
 
+  /** Erase rect to opaque spaces and claim its ids (used for @layer, spec L-5). */
+  clearRect(rect: BoxRect, id: string) {
+    for (let y = rect.y; y < rect.y + rect.h && y < this.h; y++) {
+      if (y < 0) continue;
+      for (let x = rect.x; x < rect.x + rect.w && x < this.w; x++) {
+        if (x < 0) continue;
+        this.clearCell(x, y);
+        this.ids[y][x] = id;
+      }
+    }
+  }
+
   private clearCell(x: number, y: number) {
     const c = this.chars[y][x];
     if (c === WIDE_CONT) {
@@ -146,6 +162,8 @@ interface Ctx {
   boxes: LayoutBox[];
   defaultHeight: number;
   measured: Map<DSLNode, { w: number; h: number }>;
+  /** @layer nodes deferred until their root screen's flow layout is complete (L-11) */
+  layerQueue: { node: DSLNode; basis: BoxRect; canvas: Canvas }[];
 }
 
 function contentLines(node: DSLNode): string[] {
@@ -175,7 +193,9 @@ function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
   if (cached) return cached;
   let size: { w: number; h: number };
   if (isLayout(node.kind)) {
-    const kids = node.children.map(c => measure(c, ctx));
+    node.children.forEach(c => measure(c, ctx));
+    // @layer children are out of flow and do not contribute to the parent size (L-1)
+    const kids = node.children.filter(c => !isLayer(c)).map(c => measure(c, ctx));
     if (kids.length === 0) {
       size = { w: 0, h: 0 };
     } else if (node.kind === 'vstack') {
@@ -192,12 +212,15 @@ function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
   } else {
     const inner = maxLineWidth(node);
     const n = contentLines(node).length;
-    const childH = node.children.length > 0
-      ? Math.max(0, ...node.children.map(c => measure(c, ctx).h))
+    node.children.forEach(c => measure(c, ctx));
+    const flowKids = node.children.filter(c => !isLayer(c));
+    const childH = flowKids.length > 0
+      ? Math.max(0, ...flowKids.map(c => measure(c, ctx).h))
       : 0;
     switch (node.kind) {
       case 'header':
       case 'panel':
+      case 'layer':
         size = { w: inner + 4, h: Math.max(3, n + 2 + childH) };
         break;
       case 'nav':
@@ -216,7 +239,7 @@ function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
           : { w: inner + 4, h: Math.max(3, n + 2 + childH) };
         break;
       }
-      default: // unknown / layer / grid → default box
+      default: // unknown / grid → default box
         size = { w: inner + 4, h: Math.max(3, n + 2 + childH) };
     }
   }
@@ -444,13 +467,20 @@ function drawPart(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
       contentArea = innerRect(r);
       drawContentLines(c, node, contentArea);
       break;
-    default: // unknown / layer / grid → dotted default box
+    case 'layer':
+      c.clearRect(r, node.id); // opaque: hides whatever is below (L-5)
+      drawBorder(c, r, '-', node.id);
+      contentArea = innerRect(r);
+      drawContentLines(c, node, contentArea);
+      break;
+    default: // unknown / grid → dotted default box
       drawBorder(c, r, '.', node.id);
       contentArea = innerRect(r);
       drawContentLines(c, node, contentArea);
   }
 
-  // Children inside a part render as an implicit vstack below its content
+  // Children inside a part render as an implicit vstack below its content.
+  // @layer children are out of flow: they are queued and drawn later, on top (L-1, L-4).
   if (node.children.length > 0) {
     const usedH = node.kind === 'table' ? 0 : contentLines(node).length;
     const childArea: BoxRect = {
@@ -460,31 +490,44 @@ function drawPart(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
       h: Math.max(0, contentArea.h - usedH),
     };
     if (childArea.h > 0) {
-      arrangeChildrenVertical(node.children, childArea, c, ctx);
+      arrangeChildrenVertical(node.children, childArea, c, ctx, r);
     } else {
-      ctx.diags.push({
-        severity: 'warning',
-        message: `Children inside '${node.kind}' have no room and are not rendered`,
-        line: node.sourceRange.startLine,
-        nodeId: node.id,
-      });
+      if (node.children.some(ch => !isLayer(ch))) {
+        ctx.diags.push({
+          severity: 'warning',
+          message: `Children inside '${node.kind}' have no room and are not rendered`,
+          line: node.sourceRange.startLine,
+          nodeId: node.id,
+        });
+      }
+      for (const ch of node.children) {
+        if (isLayer(ch)) ctx.layerQueue.push({ node: ch, basis: { ...r }, canvas: c });
+      }
     }
   }
 }
 
 // --- arrange ---
 
-function arrangeChildrenVertical(children: DSLNode[], r: BoxRect, c: Canvas, ctx: Ctx) {
-  const specs = children.map(ch =>
+function arrangeChildrenVertical(children: DSLNode[], r: BoxRect, c: Canvas, ctx: Ctx, basis: BoxRect = r) {
+  const flow = children.filter(ch => !isLayer(ch));
+  const specs = flow.map(ch =>
     normalizeSize(parseSizeSpec(ch.params?.height, 'auto'), ch.params?.height, ch, 'height', ctx));
-  const alloc = allocate(children, specs, r.h, 'h', ctx, { kind: 'vstack', id: '', sourceRange: { startLine: 0, endLine: 0 } } as DSLNode);
+  const alloc = flow.length > 0
+    ? allocate(flow, specs, r.h, 'h', ctx, { kind: 'vstack', id: '', sourceRange: { startLine: 0, endLine: 0 } } as DSLNode)
+    : [];
+  let fi = 0;
   let y = r.y;
-  for (let i = 0; i < children.length; i++) {
-    const ch = alloc[i];
+  for (const child of children) {
+    if (isLayer(child)) {
+      ctx.layerQueue.push({ node: child, basis: { ...basis }, canvas: c });
+      continue;
+    }
+    const ch = alloc[fi++];
     if (ch <= 0) continue;
-    const wSpec = normalizeSize(parseSizeSpec(children[i].params?.width, 'fill'), children[i].params?.width, children[i], 'width', ctx);
-    const cw = resolveConstrained(wSpec, ctx.measured.get(children[i])!.w, r.w);
-    arrange(children[i], { x: r.x, y, w: cw, h: ch }, c, ctx);
+    const wSpec = normalizeSize(parseSizeSpec(child.params?.width, 'fill'), child.params?.width, child, 'width', ctx);
+    const cw = resolveConstrained(wSpec, ctx.measured.get(child)!.w, r.w);
+    arrange(child, { x: r.x, y, w: cw, h: ch }, c, ctx);
     y += ch - 1; // shared border
   }
 }
@@ -496,14 +539,19 @@ function arrange(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
 
   if (node.kind === 'vstack') {
     if (node.children.length === 0) return;
-    const specs = node.children.map(ch =>
+    const flow = node.children.filter(ch => !isLayer(ch));
+    const specs = flow.map(ch =>
       normalizeSize(parseSizeSpec(ch.params?.height, 'auto'), ch.params?.height, ch, 'height', ctx));
-    const alloc = allocate(node.children, specs, r.h, 'h', ctx, node);
+    const alloc = flow.length > 0 ? allocate(flow, specs, r.h, 'h', ctx, node) : [];
+    let fi = 0;
     let y = r.y;
-    for (let i = 0; i < node.children.length; i++) {
-      const ch = alloc[i];
+    for (const child of node.children) {
+      if (isLayer(child)) {
+        ctx.layerQueue.push({ node: child, basis: { ...r }, canvas: c });
+        continue;
+      }
+      const ch = alloc[fi++];
       if (ch <= 0) continue;
-      const child = node.children[i];
       const wSpec = normalizeSize(parseSizeSpec(child.params?.width, 'fill'), child.params?.width, child, 'width', ctx);
       const cw = resolveConstrained(wSpec, ctx.measured.get(child)!.w, r.w);
       arrange(child, { x: r.x, y, w: cw, h: ch }, c, ctx);
@@ -514,14 +562,15 @@ function arrange(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
 
   if (node.kind === 'hstack') {
     if (node.children.length === 0) return;
-    const specs = node.children.map(ch =>
+    const flow = node.children.filter(ch => !isLayer(ch));
+    const specs = flow.map(ch =>
       normalizeSize(parseSizeSpec(ch.params?.width, 'fill'), ch.params?.width, ch, 'width', ctx));
-    const alloc = allocate(node.children, specs, r.w, 'w', ctx, node);
+    const alloc = flow.length > 0 ? allocate(flow, specs, r.w, 'w', ctx, node) : [];
     // Row height: tallest child's resolved height, capped by the container.
     // Cross-axis default is fill so columns stretch to the row height
     // (mirrors vstack children defaulting to width=fill).
     let rowH = 0;
-    for (const child of node.children) {
+    for (const child of flow) {
       const hSpec = normalizeSize(parseSizeSpec(child.params?.height, 'fill'), child.params?.height, child, 'height', ctx);
       let ch: number;
       switch (hSpec.type) {
@@ -541,11 +590,16 @@ function arrange(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
       });
       rowH = r.h;
     }
+    let fi = 0;
     let x = r.x;
-    for (let i = 0; i < node.children.length; i++) {
-      const cw = alloc[i];
+    for (const child of node.children) {
+      if (isLayer(child)) {
+        ctx.layerQueue.push({ node: child, basis: { ...r }, canvas: c });
+        continue;
+      }
+      const cw = alloc[fi++];
       if (cw <= 0) continue;
-      arrange(node.children[i], { x, y: r.y, w: cw, h: rowH }, c, ctx);
+      arrange(child, { x, y: r.y, w: cw, h: rowH }, c, ctx);
       x += cw - 1; // shared border
     }
     return;
@@ -554,11 +608,151 @@ function arrange(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
   drawPart(node, r, c, ctx);
 }
 
+// --- @layer placement (spec L-1..L-11) ---
+
+function layerWarn(ctx: Ctx, node: DSLNode, message: string) {
+  ctx.diags.push({ severity: 'warning', message, line: node.sourceRange.startLine, nodeId: node.id });
+}
+
+/** 9-point anchor: the named point of the layer coincides with the same point of the basis box. */
+function parseAnchorPoint(raw: string | undefined, node: DSLNode, ctx: Ctx): { ax: number; ay: number } {
+  if (raw === undefined || raw === '') return { ax: 0.5, ay: 0.5 };
+  const tokens = raw.toLowerCase().replace(/_/g, '-').split('-').filter(t => t !== '');
+  const center = { ax: 0.5, ay: 0.5 };
+  if (tokens.length === 1) {
+    switch (tokens[0]) {
+      case 'center': case 'centre': return center;
+      case 'top': return { ax: 0.5, ay: 0 };
+      case 'bottom': return { ax: 0.5, ay: 1 };
+      case 'left': return { ax: 0, ay: 0.5 };
+      case 'right': return { ax: 1, ay: 0.5 };
+    }
+  } else if (tokens.length === 2) {
+    let ax: number | undefined;
+    let ay: number | undefined;
+    for (const t of tokens) {
+      if (t === 'left') ax = 0;
+      else if (t === 'right') ax = 1;
+      else if (t === 'top') ay = 0;
+      else if (t === 'bottom') ay = 1;
+    }
+    if (ax !== undefined && ay !== undefined) return { ax, ay };
+  }
+  layerWarn(ctx, node, `Invalid anchor '${raw}' (expected a 9-point name such as center, top-left, or bottom-right; using center)`);
+  return center;
+}
+
+function parseOffset(raw: string | undefined, node: DSLNode, ctx: Ctx): { x: number; y: number } {
+  if (raw === undefined || raw === '') return { x: 0, y: 0 };
+  const m = raw.match(/^([+-]?\d+)\s*,\s*([+-]?\d+)$/);
+  if (!m) {
+    layerWarn(ctx, node, `Invalid offset '${raw}' (expected x,y in cells)`);
+    return { x: 0, y: 0 };
+  }
+  return { x: parseInt(m[1], 10), y: parseInt(m[2], 10) };
+}
+
+function alignAlong(start: number, targetLen: number, len: number, align: string): number {
+  if (align === 'center') return start + Math.round((targetLen - len) / 2);
+  if (align === 'end') return start + targetLen - len;
+  return start; // start
+}
+
+/**
+ * Draw one queued @layer on top of its canvas. Runs after the whole root
+ * screen's flow layout, so anchor-to targets resolve even when written
+ * after the layer (L-11). Document order is preserved by the queue (L-4).
+ */
+function processLayer(
+  entry: { node: DSLNode; basis: BoxRect; canvas: Canvas },
+  idBoxes: Map<string, BoxRect>,
+  ctx: Ctx,
+) {
+  const { node, basis, canvas } = entry;
+  const measured = ctx.measured.get(node)!;
+  const wSpec = normalizeSize(parseSizeSpec(node.params?.width, 'auto'), node.params?.width, node, 'width', ctx);
+  const hSpec = normalizeSize(parseSizeSpec(node.params?.height, 'auto'), node.params?.height, node, 'height', ctx);
+  const resolveLen = (spec: SizeSpec, basisLen: number, autoLen: number): number => {
+    switch (spec.type) {
+      case 'fixed': return Math.max(0, spec.value);
+      case 'percent': return Math.max(0, Math.round((basisLen * spec.value) / 100));
+      case 'fill': return basisLen;
+      default: return Math.max(1, autoLen);
+    }
+  };
+  const w = resolveLen(wSpec, basis.w, measured.w);
+  const h = resolveLen(hSpec, basis.h, measured.h);
+  if (w <= 0 || h <= 0) return;
+
+  let x: number;
+  let y: number;
+  const anchorTo = node.params?.['anchor-to']?.trim();
+  if (anchorTo) {
+    const t = idBoxes.get(anchorTo);
+    if (!t) {
+      layerWarn(ctx, node, `anchor-to target '${anchorTo}' not found (placed at parent center)`);
+      x = basis.x + Math.round((basis.w - w) / 2);
+      y = basis.y + Math.round((basis.h - h) / 2);
+    } else {
+      let place = (node.params?.place ?? 'below').toLowerCase();
+      if (!['below', 'above', 'left', 'right'].includes(place)) {
+        layerWarn(ctx, node, `Invalid place '${node.params?.place}' (expected below, above, left, or right; using below)`);
+        place = 'below';
+      }
+      let placeAlign = (node.params?.['place-align'] ?? 'start').toLowerCase();
+      if (!['start', 'center', 'end'].includes(placeAlign)) {
+        layerWarn(ctx, node, `Invalid place-align '${node.params?.['place-align']}' (expected start, center, or end; using start)`);
+        placeAlign = 'start';
+      }
+      switch (place) {
+        case 'above':
+          x = alignAlong(t.x, t.w, w, placeAlign);
+          y = t.y - h;
+          break;
+        case 'left':
+          x = t.x - w;
+          y = alignAlong(t.y, t.h, h, placeAlign);
+          break;
+        case 'right':
+          x = t.x + t.w;
+          y = alignAlong(t.y, t.h, h, placeAlign);
+          break;
+        default: // below
+          x = alignAlong(t.x, t.w, w, placeAlign);
+          y = t.y + t.h;
+          break;
+      }
+    }
+  } else {
+    const { ax, ay } = parseAnchorPoint(node.params?.anchor, node, ctx);
+    x = basis.x + Math.round(ax * (basis.w - w));
+    y = basis.y + Math.round(ay * (basis.h - h));
+  }
+
+  const off = parseOffset(node.params?.offset, node, ctx);
+  x += off.x;
+  y += off.y;
+
+  // Clip to the parent box (L-7)
+  const cx = Math.max(x, basis.x);
+  const cy = Math.max(y, basis.y);
+  const right = Math.min(x + w, basis.x + basis.w);
+  const bottom = Math.min(y + h, basis.y + basis.h);
+  if (right <= cx || bottom <= cy) {
+    layerWarn(ctx, node, `@layer '${node.id}' is outside its parent box (clipped)`);
+    return;
+  }
+  if (cx !== x || cy !== y || right !== x + w || bottom !== y + h) {
+    layerWarn(ctx, node, `@layer '${node.id}' overflows its parent box (clipped)`);
+  }
+  arrange(node, { x: cx, y: cy, w: right - cx, h: bottom - cy }, canvas, ctx);
+}
+
 // --- entry point ---
 
 export function renderASCII(nodes: DSLNode[], options: RenderOptions = {}): RenderResult {
   const W = options.width ?? 80;
-  const ctx: Ctx = { diags: [], boxes: [], defaultHeight: options.height ?? 24, measured: new Map() };
+  const ctx: Ctx = { diags: [], boxes: [], defaultHeight: options.height ?? 24, measured: new Map(), layerQueue: [] };
 
   for (const n of nodes) measure(n, ctx);
 
@@ -568,6 +762,7 @@ export function renderASCII(nodes: DSLNode[], options: RenderOptions = {}): Rend
 
   for (const node of nodes) {
     const boxStart = ctx.boxes.length;
+    const queueStart = ctx.layerQueue.length;
     const m = ctx.measured.get(node)!;
     const wSpec = normalizeSize(parseSizeSpec(node.params?.width, isLayout(node.kind) ? 'fill' : 'auto'), node.params?.width, node, 'width', ctx);
     const w = resolveConstrained(wSpec, m.w, W);
@@ -601,6 +796,23 @@ export function renderASCII(nodes: DSLNode[], options: RenderOptions = {}): Rend
 
     const canvas = new Canvas(w, Math.max(1, h));
     arrange(node, { x: 0, y: 0, w, h }, canvas, ctx);
+
+    // Draw this screen's @layer nodes on top, in document order (L-4).
+    // Flow layout is complete here, so anchor-to resolves forward references (L-11);
+    // boxes drawn by a layer itself become targets for later layers in the same screen.
+    const idBoxes = new Map<string, BoxRect>();
+    for (let i = boxStart; i < ctx.boxes.length; i++) {
+      const b = ctx.boxes[i];
+      if (!idBoxes.has(b.nodeId)) idBoxes.set(b.nodeId, b.rect);
+    }
+    for (let qi = queueStart; qi < ctx.layerQueue.length; qi++) {
+      const newBoxStart = ctx.boxes.length;
+      processLayer(ctx.layerQueue[qi], idBoxes, ctx);
+      for (let i = newBoxStart; i < ctx.boxes.length; i++) {
+        const b = ctx.boxes[i];
+        if (!idBoxes.has(b.nodeId)) idBoxes.set(b.nodeId, b.rect);
+      }
+    }
 
     if (asciiLines.length > 0) {
       asciiLines.push('');

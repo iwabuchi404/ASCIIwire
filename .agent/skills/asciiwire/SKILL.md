@@ -28,6 +28,15 @@ Parts (`panel`, `header`, etc.) may also contain child elements; they stack vert
 
 `header`, `table`, `panel`, `nav`, `list`, `footer`. Unknown kinds render as a dotted default box with a warning — the DSL still parses.
 
+## @layer (floating overlays)
+
+`@layer` sits outside the normal flow and is drawn on top of its parent box (opaque, later in document order = on top). Overflow beyond the parent box is clipped with a warning.
+
+- `anchor=<point>` — 9-point placement against the parent box: `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right` (default `center`).
+- `offset=x,y` — cell offset after anchoring (may be negative).
+- `anchor-to=<id>` — place just outside the referenced element on the same screen (forward references allowed): `place=below|above|left|right` (default `below`), `place-align=start|center|end` (default `start`). Missing target falls back to parent center with a warning.
+- `width`/`height` use the usual units; `%`/`fill` are relative to the parent box.
+
 ## Sizing
 
 `width` / `height` accept:

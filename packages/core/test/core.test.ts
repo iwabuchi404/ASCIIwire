@@ -161,3 +161,146 @@ describe('ASCII Renderer (v3)', () => {
     expect(r.ascii.split('\n')).toHaveLength(4);
   });
 });
+
+describe('@layer (spec L-1..L-11)', () => {
+  const layerBox = (r: ReturnType<typeof renderASCII>, id: string) =>
+    r.boxes.find(b => b.nodeId === id)!;
+
+  it('parses @layer as an implemented kind (no deferred warning)', () => {
+    const { diagnostics } = parseDSL(`@vstack
+  @layer width=10
+    M`);
+    expect(diagnostics).toHaveLength(0);
+  });
+
+  it('is out of flow: siblings keep their layout as if the layer were absent (L-1)', () => {
+    const src = (withLayer: boolean) => `@vstack height=10
+  @panel height=fill id=main
+    Body${withLayer ? '\n  @layer width=6 height=3 id=m\n    M' : ''}`;
+    const without = renderASCII(parseDSL(src(false)).nodes, { width: 20 });
+    const withL = renderASCII(parseDSL(src(true)).nodes, { width: 20 });
+    expect(layerBox(withL, 'main').rect).toEqual(layerBox(without, 'main').rect);
+  });
+
+  it('defaults to anchor=center of the parent box (L-1, L-2)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=6 height=3 id=m
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'm').rect).toEqual({ x: 7, y: 4, w: 6, h: 3 });
+  });
+
+  it('places by 9-point anchor plus offset=x,y (L-2)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=6 height=3 anchor=top-left offset=2,1 id=tl
+    M
+  @layer width=6 height=3 anchor=bottom-right id=br
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'tl').rect).toEqual({ x: 2, y: 1, w: 6, h: 3 });
+    expect(layerBox(r, 'br').rect).toEqual({ x: 14, y: 7, w: 6, h: 3 });
+  });
+
+  it('sizes % and fill against the parent box (L-3)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=50% height=fill id=m
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'm').rect).toEqual({ x: 5, y: 0, w: 10, h: 10 });
+  });
+
+  it('anchor-to places the layer outside the target: place/place-align (L-8)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel width=10 height=3 id=btn
+    BTN
+  @panel height=fill
+    rest
+  @layer width=6 height=3 anchor-to=btn id=below
+    T
+  @layer width=4 height=2 anchor-to=btn place=right place-align=center id=right
+    T`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'below').rect).toEqual({ x: 0, y: 3, w: 6, h: 3 });
+    expect(layerBox(r, 'right').rect).toEqual({ x: 10, y: 1, w: 4, h: 2 });
+  });
+
+  it('resolves anchor-to targets written after the layer (L-11)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @layer width=8 height=3 anchor-to=btn id=tip
+    TIP
+  @panel width=10 height=3 id=btn
+    BTN
+  @panel height=fill
+    rest`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'tip').rect).toEqual({ x: 0, y: 3, w: 8, h: 3 });
+    expect(r.diagnostics).toHaveLength(0);
+  });
+
+  it('falls back to parent center with a warning when the target is missing (L-10)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=6 height=3 anchor-to=nope id=m
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'm').rect).toEqual({ x: 7, y: 4, w: 6, h: 3 });
+    expect(r.diagnostics.some(d => d.message.includes("anchor-to target 'nope' not found"))).toBe(true);
+  });
+
+  it('clips overflow beyond the parent box with a warning (L-7)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=10 height=3 anchor=bottom-right offset=4,0 id=m
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'm').rect).toEqual({ x: 14, y: 7, w: 6, h: 3 });
+    expect(r.diagnostics.some(d => d.message.includes('overflows its parent box (clipped)'))).toBe(true);
+  });
+
+  it('is opaque and wins the id grid over what is below (L-5, L-6)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill id=base
+    SECRET-LINE
+  @layer width=14 height=4 anchor=top-left id=m
+    MODAL`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(r.ascii).not.toContain('SECRET-LINE');
+    expect(r.ascii).toContain('MODAL');
+    expect(r.grid[2][3]).toBe('m');
+  });
+
+  it('later layers in document order draw on top of earlier ones (L-4)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=10 height=3 id=first
+    FIRST
+  @layer width=10 height=3 id=second
+    SECOND`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(r.ascii).toContain('SECOND');
+    expect(r.ascii).not.toContain('FIRST');
+    expect(r.grid[5][10]).toBe('second');
+  });
+
+  it('degrades invalid anchor/offset to center with warnings', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @panel height=fill
+    Body
+  @layer width=6 height=3 anchor=banana offset=abc id=m
+    M`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(layerBox(r, 'm').rect).toEqual({ x: 7, y: 4, w: 6, h: 3 });
+    const msgs = r.diagnostics.map(d => d.message).join('\n');
+    expect(msgs).toContain("Invalid anchor 'banana'");
+    expect(msgs).toContain("Invalid offset 'abc'");
+  });
+});

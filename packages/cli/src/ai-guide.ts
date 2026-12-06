@@ -24,8 +24,18 @@ ASCIIwire is a DSL for defining UI wireframes that can be rendered into ASCII ar
 | \`@nav\` | Centered navigation text (borderless) |
 | \`@list\` | Plain text lines (borderless) |
 | \`@footer\` | Centered text (borderless) |
+| \`@layer\` | Floating overlay (modal/tooltip), drawn on top of the flow layout |
 
 Unknown kinds render as a dotted box (\`+..+\`) and produce a warning. Keep content inside.
+
+## @layer (floating overlays)
+
+\`@layer\` is taken out of the normal flow and drawn on top of its parent box, opaque, in document order (later = on top). Overflow beyond the parent box is clipped with a warning.
+
+- \`anchor=<point>\` — 9-point placement against the parent box: \`top-left\`, \`top\`, \`top-right\`, \`left\`, \`center\`, \`right\`, \`bottom-left\`, \`bottom\`, \`bottom-right\` (default \`center\`). The named point of the layer coincides with the same point of the parent box.
+- \`offset=x,y\` — cell offset applied after anchoring (may be negative).
+- \`anchor-to=<id>\` — place the layer just outside the referenced element (same screen; forward references are fine): \`place=below|above|left|right\` (default \`below\`) and \`place-align=start|center|end\` (default \`start\`). Missing target → parent center + warning.
+- \`width\`/\`height\` accept the usual \`N | N% | fill | auto\`; \`%\` and \`fill\` are relative to the parent box.
 
 ## Sizing
 

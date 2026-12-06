@@ -48,7 +48,8 @@ AIエージェントに渡す
 - `@<kind> [key=value...]` — 要素（種別前置きはv3で廃止）
   - レイアウト: `vstack`（縦積み）, `hstack`（横積み）
   - 部品: `header`, `table`, `panel`, `nav`, `list`, `footer`
-  - 保留kind: `layer`（モーダル等の浮遊要素）, `grid`
+  - 浮遊: `layer`（モーダル等の浮遊要素。通常フロー外、親の箱基準で `anchor` 9点＋`offset=x,y` 配置、`anchor-to`＋`place`/`place-align` で参照元の外側に配置。不透明・文書順で後が上・はみ出しは切り詰め＋warning）
+  - 保留kind: `grid`
   - 未知kind: 点線のデフォルト部品枠で描画し warning を出す
 - `# ...` — 行コメント（インデント階層に影響しない）
 - インデントされた非`@`行 — content（`@@`で`@`をエスケープ）

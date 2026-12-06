@@ -3,11 +3,11 @@ import { DSLNode, Diagnostic, ParseResult } from './types.js';
 const KNOWN_KINDS = new Set([
   'hstack', 'vstack',
   'header', 'table', 'panel', 'nav', 'list', 'footer',
+  'layer',
 ]);
 
-/** Spec-finalized or reserved kinds: kept, rendered as default box, warned once each. */
+/** Reserved kinds: kept, rendered as default box, warned once each. */
 const DEFERRED_KINDS: Record<string, string> = {
-  layer: "not yet implemented (rendered in normal flow)",
   grid: "reserved kind (rendered as a default box)",
 };
 
