@@ -24,6 +24,8 @@ export class PreviewPanel {
     private _lastBoxes: { nodeId: string; kind: string; rect: { x: number; y: number; w: number; h: number } }[] = [];
     private _document: vscode.TextDocument | undefined;
     private _needsRefresh = false;
+    /** @layer display toggle (spec L-6); when false, layers are stripped for rendering only. */
+    private _layersVisible = true;
 
     public static get currentAscii(): string {
         return PreviewPanel.currentPanel ? PreviewPanel.currentPanel._ascii : '';
@@ -114,6 +116,15 @@ export class PreviewPanel {
                     case 'selectParent':
                         this._onSelectParent(message.nodeId);
                         return;
+                    case 'setLayersVisible':
+                        this._onSetLayersVisible(message.visible);
+                        return;
+                    case 'selectBelow':
+                        this._onSelectBelow(message.col, message.row, message.currentId);
+                        return;
+                    case 'moveLayerNode':
+                        this._onMoveLayerNode(message.nodeId, message.dx, message.dy);
+                        return;
                 }
             },
             null,
@@ -141,6 +152,53 @@ export class PreviewPanel {
             if (found) return found;
         }
         return null;
+    }
+
+    private _containsLayer(nodes: ParsedNode[]): boolean {
+        return nodes.some(n => n.kind === 'layer' || this._containsLayer(n.children));
+    }
+
+    /** Deep-clone the tree without @layer subtrees (rendering only; write-back keeps the full tree). */
+    private _stripLayers(nodes: ParsedNode[]): ParsedNode[] {
+        const out: ParsedNode[] = [];
+        for (const node of nodes) {
+            if (node.kind === 'layer') continue;
+            out.push({ ...node, children: this._stripLayers(node.children) });
+        }
+        return out;
+    }
+
+    private _findAncestors(nodes: ParsedNode[], nodeId: string, trail: string[]): string[] | null {
+        for (const node of nodes) {
+            if (node.id === nodeId) return trail;
+            const found = this._findAncestors(node.children, nodeId, [...trail, node.id]);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    /**
+     * Write an offset=x,y parameter for @layer drags. Reaching 0,0 removes the
+     * parameter entirely; other params and their order are preserved.
+     */
+    private _writeOffsetParam(
+        editBuilder: vscode.TextEditorEdit,
+        editor: vscode.TextEditor,
+        node: ParsedNode,
+        newX: number,
+        newY: number
+    ) {
+        const line = editor.document.lineAt(node.sourceRange.startLine);
+        if (newX === 0 && newY === 0 && node.params?.offset !== undefined) {
+            editBuilder.replace(line.range, line.text.replace(/\s+offset=(?:"[^"]*"|\S+)/, ''));
+            return;
+        }
+        const value = `${newX},${newY}`;
+        const re = /offset=(?:"[^"]*"|\S+)/;
+        const newText = re.test(line.text)
+            ? line.text.replace(re, `offset=${value}`)
+            : `${line.text} offset=${value}`;
+        editBuilder.replace(line.range, newText);
     }
 
     private _getEditor(): vscode.TextEditor | undefined {
@@ -237,20 +295,21 @@ export class PreviewPanel {
 
             const box = this._lastBoxes.find(b => b.nodeId === nodeId);
             const parentBox = parent && this._lastBoxes.find(b => b.nodeId === parent.id);
-            const siblings = parent?.children ?? [];
+            // @layer children are out of flow, so they are not allocation siblings
+            const siblings = (parent?.children ?? []).filter(ch => ch.kind !== 'layer');
 
             editor.edit(editBuilder => {
                 if (dw !== 0 && box) {
                     const parentTotal = parentBox ? parentBox.rect.w + Math.max(0, siblings.length - 1) : 0;
                     this._writeSizeParam(editBuilder, editor, node, 'width', box.rect.w + dw, parentTotal);
-                    if (parent?.kind === 'hstack') {
+                    if (parent?.kind === 'hstack' && node.kind !== 'layer') {
                         this._offsetFixedNeighbor(editBuilder, editor, siblings, node, 'width', dw);
                     }
                 }
                 if (dh !== 0 && box) {
                     const parentTotal = parentBox ? parentBox.rect.h + Math.max(0, siblings.length - 1) : 0;
                     this._writeSizeParam(editBuilder, editor, node, 'height', box.rect.h + dh, parentTotal);
-                    if (parent && parent.kind !== 'hstack') {
+                    if (parent && parent.kind !== 'hstack' && node.kind !== 'layer') {
                         this._offsetFixedNeighbor(editBuilder, editor, siblings, node, 'height', dh);
                     }
                 }
@@ -267,19 +326,27 @@ export class PreviewPanel {
     private _onMoveNode(nodeId: string, dx: number, dy: number) {
         outputChannel.appendLine(`Moving node: ${nodeId} by ${dx},${dy}`);
         const node = this._findNodeById(this._lastNodes, nodeId);
+        if (!node) return;
+        // @layer children are out of flow: dragging writes offset, not a reorder
+        if (node.kind === 'layer') {
+            this._onMoveLayerNode(nodeId, dx, dy);
+            return;
+        }
         const parent = this._findParentOfNode(this._lastNodes, nodeId);
-        if (!node || !parent) return;
+        if (!parent) return;
 
         const editor = this._getEditor();
         if (!editor) return;
 
         // Reorder within the same parent, swapping the whole subtree range.
         // Direction follows the parent layout: hstack → horizontal, otherwise → vertical.
-        const siblings = parent.children;
+        // @layer siblings are out of flow and never become swap targets.
+        const siblings = parent.children.filter(ch => ch.kind !== 'layer');
         const index = siblings.indexOf(node);
         if (index === -1) return;
 
-        const horizontal = parent.kind === 'hstack';
+        const horizontal = parent.kind === 'hstack'
+            || (parent.kind === 'grid' && dx !== 0 && Math.abs(dx) >= Math.abs(dy));
         let target: ParsedNode | undefined;
         if (horizontal && dx !== 0) target = siblings[index + (dx > 0 ? 1 : -1)];
         if (!horizontal && dy !== 0) target = siblings[index + (dy > 0 ? 1 : -1)];
@@ -349,9 +416,13 @@ export class PreviewPanel {
 
         const indent = '  '.repeat(indentLevel);
         const isLayout = kind === 'hstack' || kind === 'vstack';
-        const newLines = isLayout
-            ? `${indent}@${kind}`
-            : `${indent}@${kind}\n${'  '.repeat(indentLevel + 1)}New ${kind}`;
+        const newLines = kind === 'grid'
+            ? `${indent}@grid cols=2`
+            : kind === 'layer'
+                ? `${indent}@layer width=20 height=5 anchor=center\n${'  '.repeat(indentLevel + 1)}New layer`
+                : isLayout
+                    ? `${indent}@${kind}`
+                    : `${indent}@${kind}\n${'  '.repeat(indentLevel + 1)}New ${kind}`;
 
         editor.edit(editBuilder => {
             editBuilder.insert(new vscode.Position(insertLine, 0), newLines + '\n');
@@ -438,6 +509,65 @@ export class PreviewPanel {
         }
     }
 
+    /** Dragging a @layer adjusts its offset parameter by the drag delta (cells). */
+    private _onMoveLayerNode(nodeId: string, dx: number, dy: number) {
+        if (dx === 0 && dy === 0) return;
+        outputChannel.appendLine(`Moving layer: ${nodeId} by ${dx},${dy}`);
+        const node = this._findNodeById(this._lastNodes, nodeId);
+        if (!node || !node.sourceRange) return;
+        const editor = this._getEditor();
+        if (!editor) return;
+
+        const m = node.params?.offset?.match(/^([+-]?\d+)\s*,\s*([+-]?\d+)$/);
+        const baseX = m ? parseInt(m[1], 10) : 0;
+        const baseY = m ? parseInt(m[2], 10) : 0;
+
+        editor.edit(editBuilder => {
+            this._writeOffsetParam(editBuilder, editor, node, baseX + dx, baseY + dy);
+        }).then(() => {
+            this._update(editor.document);
+        }, (err: any) => {
+            outputChannel.appendLine(`Move layer edit error: ${err}`);
+        });
+    }
+
+    private _onSetLayersVisible(visible: boolean) {
+        if (this._layersVisible === visible) return;
+        this._layersVisible = visible;
+        outputChannel.appendLine(`Layers visible: ${visible}`);
+        const doc = this._document ?? this._getEditor()?.document;
+        if (doc) {
+            this._document = doc;
+            this._update(doc);
+        } else {
+            this._postUpdate();
+        }
+    }
+
+    /**
+     * Select the next element below the current one at a cell (Alt+click / context menu).
+     * Candidates are boxes covering the cell, excluding the top node's ancestors;
+     * repeated calls walk down the stack and wrap back to the top.
+     */
+    private _onSelectBelow(col: number, row: number, currentId: string | null) {
+        const covering = this._lastBoxes.filter(b =>
+            col >= b.rect.x && col < b.rect.x + b.rect.w && row >= b.rect.y && row < b.rect.y + b.rect.h
+        );
+        if (covering.length === 0) return;
+        const top = covering[covering.length - 1];
+        const ancestors = new Set(this._findAncestors(this._lastNodes, top.nodeId, []) ?? []);
+        const candidates = covering.filter(b => !ancestors.has(b.nodeId));
+        if (candidates.length === 0) return;
+
+        let next = candidates[candidates.length - 1];
+        if (currentId) {
+            const idx = candidates.findIndex(b => b.nodeId === currentId);
+            if (idx > 0) next = candidates[idx - 1];
+        }
+        this._panel.webview.postMessage({ command: 'nodeSelected', nodeId: next.nodeId, kind: next.kind });
+        this._onSelectNode(next.nodeId);
+    }
+
     private _onSelectNode(nodeId: string) {
         outputChannel.appendLine(`Selecting node: ${nodeId}`);
         const node = this._findNodeById(this._lastNodes, nodeId);
@@ -482,7 +612,7 @@ export class PreviewPanel {
             this._publishDiagnostics(document, result.diagnostics);
 
             if (this._isFirstUpdate) {
-                this._panel.webview.html = this._getHtmlForWebview(this._ascii, result.grid, result.boxes);
+                this._panel.webview.html = this._getHtmlForWebview(this._ascii, result.grid, result.boxes, result.hasLayers, result.layersVisible);
                 this._isFirstUpdate = false;
             } else if (this._panel.visible) {
                 this._postUpdate();
@@ -501,6 +631,8 @@ export class PreviewPanel {
             content: this._ascii,
             grid: result.grid,
             boxes: result.boxes,
+            hasLayers: result.hasLayers,
+            layersVisible: result.layersVisible,
         });
     }
 
@@ -530,6 +662,8 @@ export class PreviewPanel {
         boxes: { nodeId: string; kind: string; rect: { x: number; y: number; w: number; h: number } }[];
         nodes: ParsedNode[];
         diagnostics: { severity: string; message: string; line?: number; nodeId?: string }[];
+        hasLayers: boolean;
+        layersVisible: boolean;
     } {
         try {
             let core;
@@ -545,13 +679,19 @@ export class PreviewPanel {
             }
 
             const parsed = core.parseDSL(text);
-            const rendered = core.renderASCII(parsed.nodes, { width: 80 });
+            const hasLayers = this._containsLayer(parsed.nodes);
+            // Display toggle (L-6): strip @layer subtrees for rendering only;
+            // the full tree is kept for write-back and diagnostics
+            const renderNodes = this._layersVisible ? parsed.nodes : this._stripLayers(parsed.nodes);
+            const rendered = core.renderASCII(renderNodes, { width: 80 });
             return {
                 ascii: rendered.ascii,
                 grid: rendered.grid,
                 boxes: rendered.boxes ?? [],
                 nodes: parsed.nodes,
                 diagnostics: [...(parsed.diagnostics ?? []), ...(rendered.diagnostics ?? [])],
+                hasLayers,
+                layersVisible: this._layersVisible,
             };
         } catch (err) {
             outputChannel.appendLine(`Render error: ${err}`);
@@ -561,11 +701,13 @@ export class PreviewPanel {
                 boxes: [],
                 nodes: this._lastNodes,
                 diagnostics: [{ severity: 'error', message: String(err) }],
+                hasLayers: this._containsLayer(this._lastNodes),
+                layersVisible: this._layersVisible,
             };
         }
     }
 
-    private _getHtmlForWebview(content: string, grid: any[] = [], boxes: any[] = []) {
+    private _getHtmlForWebview(content: string, grid: any[] = [], boxes: any[] = [], hasLayers: boolean = false, layersVisible: boolean = true) {
         const stylesUri = this._panel.webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'webview', 'styles.css'));
 
         return `<!DOCTYPE html>
@@ -602,6 +744,10 @@ export class PreviewPanel {
         }
         #toolbar button:hover {
             background: var(--vscode-button-secondaryHoverBackground, #45494e);
+        }
+        #toolbar button:disabled {
+            opacity: 0.4;
+            cursor: default;
         }
         #toolbar .spacer { flex: 1; }
         #toolbar .selected-info {
@@ -707,8 +853,10 @@ export class PreviewPanel {
         <button onclick="addElement('footer')">+ Footer</button>
         <button onclick="addElement('vstack')">+ VStack</button>
         <button onclick="addElement('hstack')">+ HStack</button>
+        <button onclick="addElement('layer')">+ Layer</button>
         <span class="spacer"></span>
         <span class="selected-info" id="selected-info">No selection</span>
+        <button id="layers-toggle" onclick="toggleLayers()">Layers: On</button>
         <button onclick="deleteSelected()" style="color: #f44">Delete</button>
     </div>
     <div id="app" style="overflow: auto; width: 100vw; height: calc(100vh - 30px); position: relative;">
@@ -730,6 +878,8 @@ export class PreviewPanel {
         const editTextarea = editOverlay.querySelector('textarea');
         const selectedInfo = document.getElementById('selected-info');
         let selectedNodeId = null;
+        let layersVisible = ${layersVisible ? 'true' : 'false'};
+        let hasLayers = ${hasLayers ? 'true' : 'false'};
 
         function getMetrics() {
             const measure = document.createElement('span');
@@ -752,6 +902,7 @@ export class PreviewPanel {
 
         let isResizing = false;
         let isDragging = false;
+        let draggedIsLayer = false;
         let dragStart = { x: 0, y: 0, r: 0, c: 0 };
         let draggedNodeId = null;
         let didDrag = false;
@@ -824,18 +975,41 @@ export class PreviewPanel {
             }
         }
 
+        function syncLayersButton() {
+            const btn = document.getElementById('layers-toggle');
+            if (!btn) return;
+            btn.textContent = layersVisible ? 'Layers: On' : 'Layers: Off';
+            btn.disabled = !hasLayers;
+            btn.title = hasLayers ? 'Toggle @layer visibility (shows the elements below)' : 'No @layer in this document';
+        }
+
+        function toggleLayers() {
+            layersVisible = !layersVisible;
+            vscode.postMessage({ command: 'setLayersVisible', visible: layersVisible });
+            syncLayersButton();
+        }
+
+        syncLayersButton();
+
         window.addEventListener('message', event => {
             const message = event.data;
             if (message.command === 'update') {
                 output.textContent = message.content;
                 currentGrid = message.grid || [];
                 currentBoxes = message.boxes || [];
+                if (typeof message.hasLayers === 'boolean') hasLayers = message.hasLayers;
+                if (typeof message.layersVisible === 'boolean') layersVisible = message.layersVisible;
+                syncLayersButton();
                 metrics = getMetrics();
                 updateSelectedHighlight(selectedNodeId);
             } else if (message.command === 'parentSelected') {
                 selectedNodeId = message.nodeId;
                 updateSelectedHighlight(message.nodeId);
                 selectedInfo.textContent = 'Selected: ' + (message.kind || 'node');
+            } else if (message.command === 'nodeSelected') {
+                selectedNodeId = message.nodeId;
+                updateSelectedHighlight(message.nodeId);
+                selectedInfo.textContent = 'Selected: ' + message.nodeId;
             } else if (message.command === 'showEditor') {
                 selectedNodeId = message.nodeId;
                 showContentEditor(message.nodeId, message.content);
@@ -851,6 +1025,8 @@ export class PreviewPanel {
             if (currentGrid[r] && currentGrid[r][c]) {
                 isDragging = true;
                 draggedNodeId = currentGrid[r][c];
+                const db = currentBoxes.find(b => b.nodeId === draggedNodeId);
+                draggedIsLayer = !!db && db.kind === 'layer';
                 dragStart = { x: e.clientX, y: e.clientY, r, c };
                 e.preventDefault();
             }
@@ -889,6 +1065,7 @@ export class PreviewPanel {
                     vscode.postMessage({ command: 'resizeNode', nodeId: draggedNodeId, dw, dh });
                 }
                 isResizing = false;
+                draggedIsLayer = false;
                 draggedNodeId = null;
                 updateHighlight(null);
                 updateSelectedHighlight(selectedNodeId);
@@ -899,13 +1076,14 @@ export class PreviewPanel {
                 if (dx !== 0 || dy !== 0) {
                     didDrag = true;
                     vscode.postMessage({
-                        command: 'moveNode',
+                        command: draggedIsLayer ? 'moveLayerNode' : 'moveNode',
                         nodeId: draggedNodeId,
                         dx, dy
                     });
                 }
 
                 isDragging = false;
+                draggedIsLayer = false;
                 draggedNodeId = null;
                 updateHighlight(null);
                 updateSelectedHighlight(selectedNodeId);
@@ -921,6 +1099,11 @@ export class PreviewPanel {
             const col = Math.floor((e.clientX - rect.left) / metrics.width);
             const row = Math.floor((e.clientY - rect.top) / metrics.height);
             const nodeId = currentGrid[row] && currentGrid[row][col];
+
+            if (e.altKey) {
+                vscode.postMessage({ command: 'selectBelow', col: col, row: row, currentId: selectedNodeId });
+                return;
+            }
 
             if (nodeId) {
                 selectNode(nodeId);
@@ -985,7 +1168,7 @@ export class PreviewPanel {
 
             selectedNodeId = nodeId;
             updateSelectedHighlight(nodeId);
-            showContextMenu(e.clientX, e.clientY, nodeId);
+            showContextMenu(e.clientX, e.clientY, nodeId, col, row);
         });
 
         const elementKinds = [
@@ -995,11 +1178,13 @@ export class PreviewPanel {
             { kind: 'table', label: 'Table' },
             { kind: 'list', label: 'List' },
             { kind: 'footer', label: 'Footer' },
+            { kind: 'layer', label: 'Layer' },
+            { kind: 'grid', label: 'Grid' },
             { kind: 'vstack', label: 'VStack Layout' },
             { kind: 'hstack', label: 'HStack Layout' },
         ];
 
-        function showContextMenu(x, y, nodeId) {
+        function showContextMenu(x, y, nodeId, col, row) {
             contextMenu.innerHTML = '';
 
             const items = [
@@ -1008,6 +1193,7 @@ export class PreviewPanel {
                 { label: 'Add Child...', action: () => showAddTypeMenu(nodeId, 'child') },
                 { sep: true },
                 { label: 'Select Parent', action: () => vscode.postMessage({ command: 'selectParent', nodeId }) },
+                { label: 'Select Element Below', action: () => vscode.postMessage({ command: 'selectBelow', col: col, row: row, currentId: nodeId }) },
                 { sep: true },
                 { label: 'Change Kind...', action: () => showKindMenu(nodeId) },
                 { label: 'Edit Content (double-click)', action: () => vscode.postMessage({ command: 'requestEditContent', nodeId }) },
