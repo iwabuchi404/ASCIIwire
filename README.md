@@ -13,7 +13,7 @@ ASCIIwire is a text-based toolchain designed for collaborative UI design between
 - `packages/core`: DSL parser and ASCII renderer (shared logic).
 - `packages/cli`: CLI tool for DSL to ASCII conversion, reverse conversion (`asciiwire reverse`), and opening files in VS Code (`asciiwire open`).
 - `packages/vscode`: VSCode extension for visual editing.
-- `packages/mcp`: MCP server for AI integration (TBD).
+- `packages/mcp`: MCP server for AI agents (`asciiwire-mcp`; render/validate/reverse/guide tools over stdio).
 
 ## DSL Format (v3)
 

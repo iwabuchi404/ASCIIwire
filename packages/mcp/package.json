@@ -1,0 +1,35 @@
+{
+  "name": "@asciiwire/mcp",
+  "version": "0.1.0",
+  "description": "MCP server for ASCIIwire - render, validate, and reverse ASCIIwire DSL for AI agents",
+  "type": "module",
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "asciiwire-mcp": "./dist/index.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iwabuchi404/ASCIIwire.git",
+    "directory": "packages/mcp"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@asciiwire/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.33",
+    "typescript": "^5.9.3"
+  }
+}

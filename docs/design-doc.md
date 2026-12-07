@@ -68,7 +68,7 @@ AIエージェントに渡す
 ### DSLライブラリ（CLIツール）
 - DSL→アスキーアートのレンダリング
 - アスキーアート→DSLの逆変換（自ライブラリ出力のみ）
-- MCPサーバーとして公開可能
+- MCPサーバー（`packages/mcp`、stdio）として公開可能。ツール: `render_dsl` / `validate_dsl` / `reverse_ascii` / `get_dsl_guide`
 
 ### VSCode拡張
 - DSLファイルをGUIでビジュアル編集
