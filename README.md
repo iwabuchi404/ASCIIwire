@@ -35,7 +35,9 @@ ASCIIwire uses an `@`-prefixed DSL with 2-space indentation to define structure 
       [ Open ]
 ```
 
-Element syntax: `@<kind> [key=value ...]`. Layout kinds are `vstack` / `hstack`; component kinds include `header`, `table`, `panel`, `nav`, `list`, `footer`. Sizes accept `N`, `N%`, `fill`, or `auto`.
+Element syntax: `@<kind> [key=value ...]`. Layout kinds are `vstack` / `hstack` / `grid`; component kinds include `header`, `table`, `panel`, `nav`, `list`, `footer`. Sizes accept `N`, `N%`, `fill`, or `auto`.
+
+`@grid cols=N` lays children into equal-width cells, row by row; each row is as tall as its tallest child, and a child fills its cell.
 
 `@layer` is a floating overlay (modal/tooltip) drawn on top of its parent box, outside the normal flow: `anchor=<9-point>`, `offset=x,y`, or `anchor-to=<id>` with `place`/`place-align`.
 

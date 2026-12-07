@@ -18,6 +18,7 @@ ASCIIwire is a DSL for defining UI wireframes that can be rendered into ASCII ar
 |---|---|
 | \`@vstack\` | Vertical stack container |
 | \`@hstack\` | Horizontal stack container |
+| \`@grid cols=N\` | Equal-width cells laid out row by row |
 | \`@header\` | Centered text with \`=\` border |
 | \`@table\` | Markdown table syntax in content |
 | \`@panel\` | Box with solid border (\`+--+\`) |
@@ -36,6 +37,10 @@ Unknown kinds render as a dotted box (\`+..+\`) and produce a warning. Keep cont
 - \`offset=x,y\` — cell offset applied after anchoring (may be negative).
 - \`anchor-to=<id>\` — place the layer just outside the referenced element (same screen; forward references are fine): \`place=below|above|left|right\` (default \`below\`) and \`place-align=start|center|end\` (default \`start\`). Missing target → parent center + warning.
 - \`width\`/\`height\` accept the usual \`N | N% | fill | auto\`; \`%\` and \`fill\` are relative to the parent box.
+
+## @grid
+
+\`@grid cols=N\` splits its width into N equal cells (shared borders) and places children left-to-right, top-to-bottom; the row count follows from the number of children. Each row's height is its tallest child. A child fills its cell — its own \`width\` is ignored (the cell wins). Missing/invalid \`cols\` falls back to 1 column with a warning. Rows that exceed the grid height are clipped with a warning. \`@layer\` children do not take a cell.
 
 ## Sizing
 

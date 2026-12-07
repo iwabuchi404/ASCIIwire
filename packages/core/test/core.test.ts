@@ -304,3 +304,161 @@ describe('@layer (spec L-1..L-11)', () => {
     expect(msgs).toContain("Invalid offset 'abc'");
   });
 });
+
+describe('@grid (cols=N equal cells)', () => {
+  const box = (r: ReturnType<typeof renderASCII>, id: string) =>
+    r.boxes.find(b => b.nodeId === id);
+
+  it('parses @grid as an implemented kind (no deferred warning)', () => {
+    const { diagnostics } = parseDSL(`@grid cols=2
+  @panel
+    A`);
+    expect(diagnostics).toHaveLength(0);
+  });
+
+  it('lays out equal cells row-major with shared borders', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @grid cols=2
+    @panel id=a
+      A
+    @panel id=b
+      B
+    @panel id=c
+      C
+    @panel id=d
+      D`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'a')!.rect).toEqual({ x: 0, y: 0, w: 11, h: 3 });
+    expect(box(r, 'b')!.rect).toEqual({ x: 10, y: 0, w: 10, h: 3 });
+    expect(box(r, 'c')!.rect).toEqual({ x: 0, y: 2, w: 11, h: 3 });
+    expect(box(r, 'd')!.rect).toEqual({ x: 10, y: 2, w: 10, h: 3 });
+  });
+
+  it('distributes cell width remainder to the first cells (largest remainder)', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @grid cols=3
+    @panel id=a
+      A
+    @panel id=b
+      B
+    @panel id=c
+      C`);
+    const r = renderASCII(nodes, { width: 21 });
+    expect(box(r, 'a')!.rect).toEqual({ x: 0, y: 0, w: 8, h: 3 });
+    expect(box(r, 'b')!.rect).toEqual({ x: 7, y: 0, w: 8, h: 3 });
+    expect(box(r, 'c')!.rect).toEqual({ x: 14, y: 0, w: 7, h: 3 });
+  });
+
+  it('sizes each row by its tallest child and stretches the row to it', () => {
+    const { nodes } = parseDSL(`@vstack height=12
+  @grid cols=2 height=9
+    @panel id=a height=3
+      A
+    @panel id=b height=6
+      B
+    @panel id=c
+      C`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'a')!.rect).toEqual({ x: 0, y: 0, w: 11, h: 6 });
+    expect(box(r, 'b')!.rect.h).toBe(6);
+    expect(box(r, 'c')!.rect).toEqual({ x: 0, y: 5, w: 11, h: 3 });
+  });
+
+  it('lets the cell width win over a child width spec', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @grid cols=2
+    @panel id=a width=30
+      A
+    @panel id=b
+      B`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'a')!.rect.w).toBe(11);
+    expect(r.diagnostics).toHaveLength(0);
+  });
+
+  it('warns and falls back to cols=1 when cols is missing or invalid', () => {
+    const missing = renderASCII(parseDSL(`@vstack height=10
+  @grid
+    @panel id=a
+      A
+    @panel id=b
+      B`).nodes, { width: 20 });
+    expect(missing.diagnostics.some(d => d.message.includes('missing the cols'))).toBe(true);
+    expect(box(missing, 'b')!.rect).toEqual({ x: 0, y: 2, w: 20, h: 3 });
+
+    const invalid = renderASCII(parseDSL(`@vstack height=10
+  @grid cols=0
+    @panel id=a
+      A
+    @panel id=b
+      B`).nodes, { width: 20 });
+    expect(invalid.diagnostics.some(d => d.message.includes("Invalid cols value '0'"))).toBe(true);
+    expect(box(invalid, 'b')!.rect).toEqual({ x: 0, y: 2, w: 20, h: 3 });
+  });
+
+  it('measures auto height from row heights (root grid)', () => {
+    const { nodes } = parseDSL(`@grid cols=2 height=auto
+  @panel
+    A
+  @panel
+    B
+  @panel
+    C
+  @panel
+    D`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(r.ascii.split('\n')).toHaveLength(5); // 2 rows x 3 - 1 shared border
+    expect(r.diagnostics).toHaveLength(0);
+  });
+
+  it('does not count @layer children as cells', () => {
+    const { nodes } = parseDSL(`@vstack height=10
+  @grid cols=2
+    @panel id=a
+      A
+    @layer width=6 height=3 id=m
+      M
+    @panel id=b
+      B
+    @panel id=c
+      C`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'b')!.rect).toEqual({ x: 10, y: 0, w: 10, h: 3 });
+    expect(box(r, 'c')!.rect).toEqual({ x: 0, y: 2, w: 11, h: 3 });
+    expect(box(r, 'm')!.rect).toEqual({ x: 7, y: 1, w: 6, h: 3 }); // centered in the 20x5 grid box
+  });
+
+  it('clips rows that exceed the grid height with a warning', () => {
+    const { nodes } = parseDSL(`@vstack height=6
+  @grid cols=1
+    @panel id=a
+      A
+    @panel id=b
+      B
+    @panel id=c
+      C
+    @panel id=d
+      D`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'c')!.rect).toEqual({ x: 0, y: 4, w: 20, h: 2 });
+    expect(box(r, 'd')!.rect).toEqual({ x: 0, y: 5, w: 20, h: 1 }); // clipped to the last visible row
+    expect(r.diagnostics.some(d => d.message.includes('truncated'))).toBe(true);
+    expect(r.ascii.split('\n')).toHaveLength(6);
+  });
+
+  it('supports layout children inside cells', () => {
+    const { nodes } = parseDSL(`@vstack height=12
+  @grid cols=2
+    @vstack id=cell
+      @panel id=i1
+        A
+      @panel id=i2
+        B
+    @panel id=side
+      S`);
+    const r = renderASCII(nodes, { width: 20 });
+    expect(box(r, 'cell')!.rect).toEqual({ x: 0, y: 0, w: 11, h: 5 });
+    expect(box(r, 'i2')!.rect).toEqual({ x: 0, y: 2, w: 11, h: 3 });
+    expect(box(r, 'side')!.rect).toEqual({ x: 10, y: 0, w: 10, h: 5 });
+  });
+});

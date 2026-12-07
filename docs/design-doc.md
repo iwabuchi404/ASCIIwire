@@ -46,10 +46,9 @@ AIエージェントに渡す
 
 ### 構文ルール
 - `@<kind> [key=value...]` — 要素（種別前置きはv3で廃止）
-  - レイアウト: `vstack`（縦積み）, `hstack`（横積み）
+  - レイアウト: `vstack`（縦積み）, `hstack`（横積み）, `grid`（`cols=N` 等幅セルに行優先配置。各行の高さはその行の最大の高さ。子はセルいっぱいに描画され、子の `width` 指定はセル幅が優先。`cols` 欠落・不正値は warning＋`cols=1`）
   - 部品: `header`, `table`, `panel`, `nav`, `list`, `footer`
   - 浮遊: `layer`（モーダル等の浮遊要素。通常フロー外、親の箱基準で `anchor` 9点＋`offset=x,y` 配置、`anchor-to`＋`place`/`place-align` で参照元の外側に配置。不透明・文書順で後が上・はみ出しは切り詰め＋warning）
-  - 保留kind: `grid`
   - 未知kind: 点線のデフォルト部品枠で描画し warning を出す
 - `# ...` — 行コメント（インデント階層に影響しない）
 - インデントされた非`@`行 — content（`@@`で`@`をエスケープ）

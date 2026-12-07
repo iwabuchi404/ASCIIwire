@@ -1,15 +1,10 @@
 import { DSLNode, Diagnostic, ParseResult } from './types.js';
 
 const KNOWN_KINDS = new Set([
-  'hstack', 'vstack',
+  'hstack', 'vstack', 'grid',
   'header', 'table', 'panel', 'nav', 'list', 'footer',
   'layer',
 ]);
-
-/** Reserved kinds: kept, rendered as default box, warned once each. */
-const DEFERRED_KINDS: Record<string, string> = {
-  grid: "reserved kind (rendered as a default box)",
-};
 
 /** Tokenize an element line, keeping "..." spans (with \" escapes) as single tokens. */
 function tokenizeElement(text: string): string[] {
@@ -50,7 +45,6 @@ export function parseDSL(source: string): ParseResult {
   const root: DSLNode[] = [];
   const diagnostics: Diagnostic[] = [];
   const stack: { node: DSLNode; indent: number }[] = [];
-  const warnedKinds = new Set<string>();
   let strayContentWarned = false;
 
   for (let i = 0; i < lines.length; i++) {
@@ -112,17 +106,10 @@ export function parseDSL(source: string): ParseResult {
         : stack[stack.length - 1].node.id;
       const nodeId = `${parentId}-${siblingIndex}`;
 
-      if (!KNOWN_KINDS.has(kind) && !(kind in DEFERRED_KINDS)) {
+      if (!KNOWN_KINDS.has(kind)) {
         diagnostics.push({
           severity: 'warning',
           message: `Unknown kind '${kind}' (rendered as a default box)`,
-          line: i,
-        });
-      } else if (kind in DEFERRED_KINDS && !warnedKinds.has(kind)) {
-        warnedKinds.add(kind);
-        diagnostics.push({
-          severity: 'warning',
-          message: `'@${kind}' is ${DEFERRED_KINDS[kind]}`,
           line: i,
         });
       }

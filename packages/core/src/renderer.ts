@@ -7,7 +7,7 @@ export interface RenderOptions {
   height?: number;
 }
 
-const LAYOUT_KINDS = new Set(['hstack', 'vstack']);
+const LAYOUT_KINDS = new Set(['hstack', 'vstack', 'grid']);
 const BORDERED_KINDS = new Set(['header', 'panel', 'table', 'layer']);
 
 function isLayout(kind: string): boolean {
@@ -20,7 +20,7 @@ function isLayer(node: DSLNode): boolean {
 
 function isBordered(node: DSLNode): boolean {
   if (BORDERED_KINDS.has(node.kind)) return true;
-  // unknown / grid render as dotted default boxes
+  // unknown kinds render as dotted default boxes
   return !isLayout(node.kind) && !['nav', 'list', 'footer'].includes(node.kind);
 }
 
@@ -188,6 +188,30 @@ function tableShape(node: DSLNode): { colWidths: number[]; rows: string[][] } | 
   return { colWidths, rows };
 }
 
+/** cols=N value of a @grid node, or undefined when missing/invalid. */
+function gridColsValue(node: DSLNode): number | undefined {
+  const raw = node.params?.cols;
+  if (raw === undefined || !/^[+-]?\d+$/.test(raw.trim())) return undefined;
+  const v = parseInt(raw, 10);
+  return v > 0 ? v : undefined;
+}
+
+/** Resolve cols for measuring (warns once via the measure cache); falls back to 1. */
+function resolveGridCols(node: DSLNode, ctx: Ctx): number {
+  const v = gridColsValue(node);
+  if (v !== undefined) return v;
+  const raw = node.params?.cols;
+  ctx.diags.push({
+    severity: 'warning',
+    message: raw === undefined
+      ? `'@grid' is missing the cols parameter (expected cols=N; using cols=1)`
+      : `Invalid cols value '${raw}' (expected a positive integer; using cols=1)`,
+    line: node.sourceRange.startLine,
+    nodeId: node.id,
+  });
+  return 1;
+}
+
 function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
   const cached = ctx.measured.get(node);
   if (cached) return cached;
@@ -198,6 +222,17 @@ function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
     const kids = node.children.filter(c => !isLayer(c)).map(c => measure(c, ctx));
     if (kids.length === 0) {
       size = { w: 0, h: 0 };
+    } else if (node.kind === 'grid') {
+      const cols = resolveGridCols(node, ctx);
+      const cellW = Math.max(...kids.map(k => k.w));
+      const rowHs: number[] = [];
+      for (let i = 0; i < kids.length; i += cols) {
+        rowHs.push(Math.max(...kids.slice(i, i + cols).map(k => k.h)));
+      }
+      size = {
+        w: cols * cellW - (cols - 1), // shared borders
+        h: rowHs.reduce((s, h) => s + h, 0) - (rowHs.length - 1),
+      };
     } else if (node.kind === 'vstack') {
       size = {
         w: Math.max(...kids.map(k => k.w)),
@@ -239,7 +274,7 @@ function measure(node: DSLNode, ctx: Ctx): { w: number; h: number } {
           : { w: inner + 4, h: Math.max(3, n + 2 + childH) };
         break;
       }
-      default: // unknown / grid → default box
+      default: // unknown → default box
         size = { w: inner + 4, h: Math.max(3, n + 2 + childH) };
     }
   }
@@ -473,7 +508,7 @@ function drawPart(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
       contentArea = innerRect(r);
       drawContentLines(c, node, contentArea);
       break;
-    default: // unknown / grid → dotted default box
+    default: // unknown → dotted default box
       drawBorder(c, r, '.', node.id);
       contentArea = innerRect(r);
       drawContentLines(c, node, contentArea);
@@ -601,6 +636,79 @@ function arrange(node: DSLNode, r: BoxRect, c: Canvas, ctx: Ctx) {
       if (cw <= 0) continue;
       arrange(child, { x, y: r.y, w: cw, h: rowH }, c, ctx);
       x += cw - 1; // shared border
+    }
+    return;
+  }
+
+  if (node.kind === 'grid') {
+    if (node.children.length === 0) return;
+    const cols = gridColsValue(node) ?? 1;
+    const flow = node.children.filter(ch => !isLayer(ch));
+
+    // Equal cell widths (largest remainder), shared borders like hstack.
+    // A child's own width spec does not shrink its cell: the cell wins.
+    const T = r.w + (cols - 1);
+    const baseW = Math.floor(T / cols);
+    const leftover = T - baseW * cols;
+    const cellWs = Array.from({ length: cols }, (_, i) => baseW + (i < leftover ? 1 : 0));
+    const cellXs: number[] = [];
+    {
+      let cx = r.x;
+      for (const w of cellWs) { cellXs.push(cx); cx += w - 1; }
+    }
+
+    // Row heights: tallest resolved child height per row (hstack cross-axis rules).
+    // fill contributes its measured height here (it means "fill the row", resolved
+    // at placement below), so rows size from content/fixed/% and leftover height
+    // stays blank at the bottom of the grid box.
+    const rowCount = Math.ceil(flow.length / cols);
+    const rowYs: number[] = [];
+    const rowEffHs: number[] = [];
+    {
+      let y = r.y;
+      let truncated = false;
+      for (let row = 0; row < rowCount; row++) {
+        let rowH = 0;
+        for (const child of flow.slice(row * cols, row * cols + cols)) {
+          const hSpec = normalizeSize(parseSizeSpec(child.params?.height, 'auto'), child.params?.height, child, 'height', ctx);
+          let ch: number;
+          switch (hSpec.type) {
+            case 'fixed': ch = hSpec.value; break;
+            case 'percent': ch = Math.round((r.h * hSpec.value) / 100); break;
+            default: ch = ctx.measured.get(child)!.h; // auto / fill: measured height sizes the row
+          }
+          rowH = Math.max(rowH, ch);
+        }
+        const remaining = r.y + r.h - y;
+        const eff = Math.max(0, Math.min(rowH, remaining));
+        rowYs.push(y);
+        rowEffHs.push(eff);
+        if (eff < rowH) truncated = true;
+        if (eff > 0) y += eff - 1; // shared border
+      }
+      if (truncated) {
+        ctx.diags.push({
+          severity: 'warning',
+          message: `'@grid' content exceeds the height of its box (truncated)`,
+          line: node.sourceRange.startLine,
+          nodeId: node.id,
+        });
+      }
+    }
+
+    // Place flow children row-major into cells; queue @layer children in document order
+    let fi = 0;
+    for (const child of node.children) {
+      if (isLayer(child)) {
+        ctx.layerQueue.push({ node: child, basis: { ...r }, canvas: c });
+        continue;
+      }
+      const row = Math.floor(fi / cols);
+      const col = fi % cols;
+      fi++;
+      const cellH = rowEffHs[row];
+      if (cellH <= 0) continue;
+      arrange(child, { x: cellXs[col], y: rowYs[row], w: cellWs[col], h: cellH }, c, ctx);
     }
     return;
   }

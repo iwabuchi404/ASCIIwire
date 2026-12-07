@@ -21,6 +21,7 @@ This skill provides instructions on how to generate the ASCIIwire DSL v3, which 
 
 - `@vstack` — arranges children vertically
 - `@hstack` — arranges children horizontally
+- `@grid cols=N` — equal-width cells, children placed row by row; each row is as tall as its tallest child. A child fills its cell (its own `width` is ignored). Missing/invalid `cols` warns and falls back to 1 column. `@layer` children do not take a cell.
 
 Parts (`panel`, `header`, etc.) may also contain child elements; they stack vertically.
 

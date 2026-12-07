@@ -1,8 +1,7 @@
 export type NodeKind =
-  | 'hstack' | 'vstack'                      // layout containers
+  | 'hstack' | 'vstack' | 'grid'             // layout containers (grid: cols=N equal cells)
   | 'header' | 'table' | 'panel' | 'nav' | 'list' | 'footer'  // parts
   | 'layer'                                       // floating overlay, out of flow
-  | 'grid'                                        // reserved
   | string;                                 // unknown kinds are kept
 
 export interface DSLNode {
