@@ -11,7 +11,7 @@ ASCIIwire is a text-based toolchain designed for collaborative UI design between
 ## Monorepo Structure
 
 - `packages/core`: DSL parser and ASCII renderer (shared logic).
-- `packages/cli`: CLI tool for DSL to ASCII conversion, and opening files in VS Code (`asciiwire open`).
+- `packages/cli`: CLI tool for DSL to ASCII conversion, reverse conversion (`asciiwire reverse`), and opening files in VS Code (`asciiwire open`).
 - `packages/vscode`: VSCode extension for visual editing.
 - `packages/mcp`: MCP server for AI integration (TBD).
 

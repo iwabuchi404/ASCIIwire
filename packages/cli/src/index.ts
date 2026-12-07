@@ -3,7 +3,7 @@ import { Command } from 'commander';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { parseDSL, renderASCII } from '@asciiwire/core';
+import { parseDSL, renderASCII, parseASCII } from '@asciiwire/core';
 import { AI_GUIDE } from './ai-guide.js';
 
 const program = new Command();
@@ -42,6 +42,30 @@ program
     child.on('exit', (code) => {
       process.exit(code ?? 1);
     });
+  });
+
+program
+  .command('reverse')
+  .description('Convert ASCII art (from this tool) back to ASCIIwire DSL')
+  .argument('<file>', 'ASCII art file to convert')
+  .action((file) => {
+    try {
+      const fullPath = path.resolve(file);
+      if (!fs.existsSync(fullPath)) {
+        console.error(`Error: File not found: ${file}`);
+        process.exit(1);
+      }
+      const content = fs.readFileSync(fullPath, 'utf-8');
+      const result = parseASCII(content);
+      if (result.dsl) process.stdout.write(result.dsl);
+      for (const d of result.diagnostics) {
+        const loc = d.line !== undefined ? `line ${d.line + 1}: ` : '';
+        console.error(`${d.severity}: ${loc}${d.message}`);
+      }
+    } catch (error) {
+      console.error('Error reversing ASCII:', error);
+      process.exit(1);
+    }
   });
 
 program

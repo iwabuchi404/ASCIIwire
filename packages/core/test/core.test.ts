@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseDSL } from '../src/parser.js';
 import { renderASCII } from '../src/renderer.js';
+import { parseASCII } from '../src/reverseParser.js';
 
 describe('DSL Parser (v3)', () => {
   it('should parse @kind elements with indent hierarchy', () => {
@@ -460,5 +461,180 @@ describe('@grid (cols=N equal cells)', () => {
     expect(box(r, 'cell')!.rect).toEqual({ x: 0, y: 0, w: 11, h: 5 });
     expect(box(r, 'i2')!.rect).toEqual({ x: 0, y: 2, w: 11, h: 3 });
     expect(box(r, 'side')!.rect).toEqual({ x: 10, y: 0, w: 10, h: 5 });
+  });
+});
+
+describe('parseASCII (reverse parser)', () => {
+  const trimTail = (ascii: string) => {
+    const lines = ascii.split('\n');
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.join('\n');
+  };
+  const renderOf = (src: string, opts: { width: number; height?: number }) =>
+    renderASCII(parseDSL(src).nodes, opts);
+  const roundTripText = (src: string, opts: { width: number; height?: number }) => {
+    const orig = renderOf(src, opts);
+    const rev = parseASCII(orig.ascii);
+    // Trailing canvas padding cannot be recovered from text; compare trimmed output
+    expect(trimTail(renderASCII(rev.nodes, opts).ascii)).toBe(trimTail(orig.ascii));
+    return { orig, rev };
+  };
+  const findKind = (nodes: any[], kind: string): any | null => {
+    for (const n of nodes) {
+      if (n.kind === kind) return n;
+      const f = findKind(n.children ?? [], kind);
+      if (f) return f;
+    }
+    return null;
+  };
+
+  it('round-trips a single bordered panel (text only)', () => {
+    const { rev } = roundTripText(`@panel
+  Hello`, { width: 20 });
+    expect(rev.nodes).toHaveLength(1);
+    expect(rev.nodes[0].kind).toBe('panel');
+    expect(rev.nodes[0].content).toContain('Hello');
+    expect(rev.diagnostics).toHaveLength(0);
+  });
+
+  it('round-trips a vstack of header and panel (text only)', () => {
+    const { rev } = roundTripText(`@vstack
+  @header
+    Title
+  @panel
+    Body`, { width: 20, height: 10 });
+    expect(rev.nodes[0].kind).toBe('vstack');
+    expect(rev.nodes[0].children.map((c: any) => c.kind)).toEqual(['header', 'panel']);
+  });
+
+  it('round-trips hstack panels (text only)', () => {
+    const { rev } = roundTripText(`@vstack height=10
+  @hstack
+    @panel width=10
+      A
+    @panel width=fill
+      B`, { width: 20 });
+    expect(findKind(rev.nodes, 'hstack')).not.toBeNull();
+  });
+
+  it('round-trips a table (text only)', () => {
+    const { rev } = roundTripText(`@vstack height=12
+  @header
+    T
+  @table
+    | date | title |
+    |------|-------|
+    | 6/30 | Hello |`, { width: 30 });
+    const table = findKind(rev.nodes, 'table');
+    expect(table).not.toBeNull();
+    expect(table.content).toContain('| date | title |');
+    expect(table.content).toContain('| 6/30 | Hello |');
+  });
+
+  it('round-trips nested part children (text only)', () => {
+    roundTripText(`@panel
+  Outer
+  @panel
+    Inner`, { width: 20, height: 10 });
+  });
+
+  it('splits multiple roots separated by a blank line (text only)', () => {
+    const { rev } = roundTripText(`@panel
+  One
+@panel
+  Two`, { width: 20 });
+    expect(rev.nodes).toHaveLength(2);
+  });
+
+  it('round-trips a borderless list root without warnings', () => {
+    const { rev } = roundTripText(`@list
+  - one
+  - two`, { width: 20 });
+    expect(rev.nodes[0].kind).toBe('list');
+    expect(rev.diagnostics).toHaveLength(0);
+  });
+
+  it('degrades a centered footer to @list with a warning (nodes round-trip)', () => {
+    const { rev } = roundTripText(`@vstack
+  @header
+    Head
+  @panel height=fill
+    Fill body
+  @footer
+    foot`, { width: 24, height: 12 });
+    expect(findKind(rev.nodes, 'list')).not.toBeNull();
+    expect(rev.diagnostics.some(d => d.message.includes('Borderless'))).toBe(true);
+  });
+
+  it('emits DSL text that re-parses to the same ASCII', () => {
+    const opts = { width: 20, height: 10 };
+    const orig = renderOf(`@vstack
+  @header
+    Title
+  @panel
+    Body`, opts);
+    const rev = parseASCII(orig.ascii);
+    expect(rev.dsl).toContain('@vstack');
+    expect(rev.dsl).toContain('@header');
+    const again = renderASCII(parseDSL(rev.dsl).nodes, opts);
+    expect(trimTail(again.ascii)).toBe(trimTail(orig.ascii));
+  });
+
+  it('emits @panel with a warning for dotted (unknown-kind) frames', () => {
+    const orig = renderOf(`@weird
+  hi`, { width: 20 });
+    const rev = parseASCII(orig.ascii);
+    expect(rev.nodes[0].kind).toBe('panel');
+    expect(rev.nodes[0].content).toContain('hi');
+    expect(rev.diagnostics.some(d => d.message.includes('Dotted'))).toBe(true);
+  });
+
+  it('returns no nodes for empty ASCII', () => {
+    const rev = parseASCII('   \n\n  ');
+    expect(rev.nodes).toHaveLength(0);
+    expect(rev.dsl).toBe('');
+  });
+
+  it('reconstructs @layer exactly from boxes/grid hints', () => {
+    const opts = { width: 30 };
+    const src = `@vstack height=12
+  @panel height=fill id=base
+    SECRET-LINE
+    Body text
+  @layer width=12 height=4 anchor=top-left offset=16,6 id=tip
+    TIP`;
+    const orig = renderOf(src, opts);
+    const rev = parseASCII(orig.ascii, { boxes: orig.boxes, grid: orig.grid });
+    expect(trimTail(renderASCII(rev.nodes, opts).ascii)).toBe(trimTail(orig.ascii));
+    expect(findKind(rev.nodes, 'layer')).not.toBeNull();
+    expect(rev.dsl).toContain('@layer');
+    expect(rev.dsl).toContain('offset=7,2'); // re-derived from center placement
+    expect(rev.dsl).toContain('id=tip');
+    const base = findKind(rev.nodes, 'panel');
+    expect(base.content).toContain('SECRET-LINE');
+  });
+
+  it('reconstructs @grid with cols from boxes/grid hints', () => {
+    const opts = { width: 20 };
+    const src = `@vstack height=12
+  @grid cols=2
+    @panel
+      A
+    @panel
+      B
+    @panel
+      C`;
+    const orig = renderOf(src, opts);
+    const rev = parseASCII(orig.ascii, { boxes: orig.boxes, grid: orig.grid });
+    expect(trimTail(renderASCII(rev.nodes, opts).ascii)).toBe(trimTail(orig.ascii));
+    expect(rev.dsl).toContain('@grid');
+    expect(rev.dsl).toContain('cols=2');
+  });
+
+  it('falls back to text parsing when boxes hint is empty', () => {
+    const orig = renderOf(`@panel
+  Hello`, { width: 20 });
+    const rev = parseASCII(orig.ascii, { boxes: [] });
+    expect(rev.nodes[0].kind).toBe('panel');
   });
 });

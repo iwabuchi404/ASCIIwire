@@ -34,7 +34,7 @@ function getVisualWidth(str: string): number {
   return width;
 }
 
-function charWidth(char: string): number {
+export function charWidth(char: string): number {
   const code = char.codePointAt(0) || 0;
   if (
     (code >= 0x1100 && code <= 0x115f) ||
