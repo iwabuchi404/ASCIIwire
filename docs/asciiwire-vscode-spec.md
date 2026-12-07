@@ -132,6 +132,8 @@ asciiwire-vscode/
     previewPanel.ts    ← WebviewPanel の管理 + DSL書き戻しロジック
   webview/
     styles.css         ← プレビュー表示スタイル
+  syntaxes/
+    asciiwire.tmLanguage.json ← .wireシンタックスハイライト（TextMate grammar）
   package.json
 ```
 
@@ -176,6 +178,7 @@ asciiwire-vscode/
 - コンポーネントのリサイズ（`width=`/`height=` 更新、単位保持、隣接オフセット）
 - ラベル編集（コンテンツ編集オーバーレイ）
 - @layer追随（2026-12-07）: 表示切替（ツールバーのLayersボタン。Off時は @layer を除外して描画し、書き戻し用ツリーは全量保持）、Alt+クリック／右クリックメニュー「Select Element Below」での下層選択、レイヤーのドラッグを `offset=x,y` 書き戻しに変更、@layer／@grid の作成メニュー追加
+- TextMate grammar（2026-12-07）: `.wire`シンタックスハイライト。コメント行、@kind、パラメータ名と `=`、数値・％・offsetペア、クォート文字列、anchor/place/fill/auto等のキーワード、裸の値（ID等）を色分け
 - 未実装: `asciiwire open`コマンドとのCLI連携、テキスト/マウスモード切替
 
 ---

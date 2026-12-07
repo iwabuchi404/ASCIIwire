@@ -1,0 +1,67 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "ASCIIwire",
+    "scopeName": "source.wire",
+    "patterns": [
+        { "include": "#comments" },
+        { "include": "#elements" }
+    ],
+    "repository": {
+        "comments": {
+            "match": "^\\s*#.*$",
+            "name": "comment.line.number-sign.wire"
+        },
+        "elements": {
+            "name": "meta.element.wire",
+            "begin": "^(\\s*)(@)([A-Za-z][A-Za-z0-9_-]*)",
+            "beginCaptures": {
+                "2": { "name": "punctuation.definition.element.wire" },
+                "3": { "name": "entity.name.type.wire" }
+            },
+            "end": "$",
+            "patterns": [
+                { "include": "#params" }
+            ]
+        },
+        "params": {
+            "patterns": [
+                {
+                    "match": "\\b([A-Za-z][A-Za-z0-9_-]*)(=)",
+                    "captures": {
+                        "1": { "name": "variable.parameter.wire" },
+                        "2": { "name": "keyword.operator.assignment.wire" }
+                    }
+                },
+                { "include": "#param-values" }
+            ]
+        },
+        "param-values": {
+            "patterns": [
+                {
+                    "match": "\"(?:\\\\.|[^\"\\\\])*\"",
+                    "name": "string.quoted.double.wire"
+                },
+                {
+                    "match": "[+-]?\\d+,[+-]?\\d+",
+                    "name": "constant.numeric.wire"
+                },
+                {
+                    "match": "\\b\\d+%",
+                    "name": "constant.numeric.wire"
+                },
+                {
+                    "match": "\\b\\d+",
+                    "name": "constant.numeric.wire"
+                },
+                {
+                    "match": "\\b(?:top-left|top-right|bottom-left|bottom-right|top|bottom|left|right|center|below|above|start|end|fill|auto)\\b",
+                    "name": "constant.language.wire"
+                },
+                {
+                    "match": "[A-Za-z][A-Za-z0-9_-]*",
+                    "name": "string.unquoted.wire"
+                }
+            ]
+        }
+    }
+}

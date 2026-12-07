@@ -32,6 +32,13 @@
         "configuration": "./language-configuration.json"
       }
     ],
+    "grammars": [
+      {
+        "language": "wire",
+        "scopeName": "source.wire",
+        "path": "./syntaxes/asciiwire.tmLanguage.json"
+      }
+    ],
     "commands": [
       {
         "command": "asciiwire.openPreview",
