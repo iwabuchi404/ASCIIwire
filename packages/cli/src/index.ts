@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { parseDSL, renderASCII } from '@asciiwire/core';
@@ -17,6 +18,30 @@ program
   .description('Output guide for AI agents to generate DSL')
   .action(() => {
     console.log(AI_GUIDE);
+  });
+
+program
+  .command('open')
+  .description('Open a .wire file in VS Code (the ASCIIwire preview opens automatically if the extension is installed)')
+  .argument('<file>', 'DSL file to open')
+  .option('-e, --editor <command>', 'Editor command to launch', 'code')
+  .action((file, options) => {
+    const fullPath = path.resolve(file);
+    if (!fs.existsSync(fullPath)) {
+      console.error(`Error: File not found: ${file}`);
+      process.exit(1);
+    }
+    const editor: string = options.editor;
+    // shell:true on Windows so that .cmd shims (code.cmd) resolve via PATHEXT
+    const child = spawn(editor, [fullPath], { stdio: 'inherit', shell: process.platform === 'win32' });
+    child.on('error', (err) => {
+      console.error(`Error: Could not launch '${editor}': ${err.message}`);
+      console.error(`Install VS Code and make sure '${editor}' is on your PATH, or pass --editor <command>.`);
+      process.exit(1);
+    });
+    child.on('exit', (code) => {
+      process.exit(code ?? 1);
+    });
   });
 
 program

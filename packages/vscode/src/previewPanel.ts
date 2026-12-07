@@ -749,6 +749,9 @@ export class PreviewPanel {
             opacity: 0.4;
             cursor: default;
         }
+        #toolbar.text-mode .mutate-btn {
+            opacity: 0.4;
+        }
         #toolbar .spacer { flex: 1; }
         #toolbar .selected-info {
             color: var(--vscode-descriptionForeground, #888);
@@ -845,19 +848,20 @@ export class PreviewPanel {
 </head>
 <body>
     <div id="toolbar">
-        <button onclick="addElement('panel')">+ Panel</button>
-        <button onclick="addElement('header')">+ Header</button>
-        <button onclick="addElement('nav')">+ Nav</button>
-        <button onclick="addElement('table')">+ Table</button>
-        <button onclick="addElement('list')">+ List</button>
-        <button onclick="addElement('footer')">+ Footer</button>
-        <button onclick="addElement('vstack')">+ VStack</button>
-        <button onclick="addElement('hstack')">+ HStack</button>
-        <button onclick="addElement('layer')">+ Layer</button>
+        <button class="mutate-btn" onclick="addElement('panel')">+ Panel</button>
+        <button class="mutate-btn" onclick="addElement('header')">+ Header</button>
+        <button class="mutate-btn" onclick="addElement('nav')">+ Nav</button>
+        <button class="mutate-btn" onclick="addElement('table')">+ Table</button>
+        <button class="mutate-btn" onclick="addElement('list')">+ List</button>
+        <button class="mutate-btn" onclick="addElement('footer')">+ Footer</button>
+        <button class="mutate-btn" onclick="addElement('vstack')">+ VStack</button>
+        <button class="mutate-btn" onclick="addElement('hstack')">+ HStack</button>
+        <button class="mutate-btn" onclick="addElement('layer')">+ Layer</button>
         <span class="spacer"></span>
         <span class="selected-info" id="selected-info">No selection</span>
+        <button id="mode-toggle" onclick="toggleMouseMode()">Mouse: On</button>
         <button id="layers-toggle" onclick="toggleLayers()">Layers: On</button>
-        <button onclick="deleteSelected()" style="color: #f44">Delete</button>
+        <button class="mutate-btn" onclick="deleteSelected()" style="color: #f44">Delete</button>
     </div>
     <div id="app" style="overflow: auto; width: 100vw; height: calc(100vh - 30px); position: relative;">
         <div id="content-wrapper" style="position: relative; display: inline-block;">
@@ -880,6 +884,7 @@ export class PreviewPanel {
         let selectedNodeId = null;
         let layersVisible = ${layersVisible ? 'true' : 'false'};
         let hasLayers = ${hasLayers ? 'true' : 'false'};
+        let mouseMode = true;
 
         function getMetrics() {
             const measure = document.createElement('span');
@@ -962,8 +967,7 @@ export class PreviewPanel {
             if (!bounds) return;
 
             const overlay = createOverlay(nodeId, bounds, 'selected-overlay', 0, 0, 0, 0);
-            const handle = createResizeHandle(nodeId);
-            overlay.appendChild(handle);
+            if (mouseMode) overlay.appendChild(createResizeHandle(nodeId));
             overlayContainer.appendChild(overlay);
         }
 
@@ -990,6 +994,36 @@ export class PreviewPanel {
         }
 
         syncLayersButton();
+
+        /**
+         * Text mode disables mouse editing (drag/resize/add/delete/edit);
+         * click selection, hover, and parent/below selection stay available.
+         */
+        function syncModeButton() {
+            const btn = document.getElementById('mode-toggle');
+            if (!btn) return;
+            btn.textContent = mouseMode ? 'Mouse: On' : 'Mouse: Off';
+            btn.title = mouseMode
+                ? 'Mouse editing enabled (drag, resize, menus)'
+                : 'Text mode: mouse editing disabled — edit the DSL text directly';
+            const toolbar = document.getElementById('toolbar');
+            if (toolbar) toolbar.classList.toggle('text-mode', !mouseMode);
+        }
+
+        function toggleMouseMode() {
+            mouseMode = !mouseMode;
+            if (!mouseMode) {
+                isDragging = false;
+                isResizing = false;
+                draggedIsLayer = false;
+                draggedNodeId = null;
+                updateHighlight(null);
+            }
+            updateSelectedHighlight(selectedNodeId);
+            syncModeButton();
+        }
+
+        syncModeButton();
 
         window.addEventListener('message', event => {
             const message = event.data;
@@ -1018,6 +1052,7 @@ export class PreviewPanel {
 
         output.addEventListener('mousedown', e => {
             if (e.button === 2) return; // Right click handled separately
+            if (!mouseMode) return; // Text mode: no drag editing (click-to-select still works)
             const rect = output.getBoundingClientRect();
             const c = Math.floor((e.clientX - rect.left) / metrics.width);
             const r = Math.floor((e.clientY - rect.top) / metrics.height);
@@ -1113,6 +1148,7 @@ export class PreviewPanel {
 
         // Double-click to edit content
         output.addEventListener('dblclick', e => {
+            if (!mouseMode) return;
             const rect = output.getBoundingClientRect();
             const col = Math.floor((e.clientX - rect.left) / metrics.width);
             const row = Math.floor((e.clientY - rect.top) / metrics.height);
@@ -1188,17 +1224,21 @@ export class PreviewPanel {
             contextMenu.innerHTML = '';
 
             const items = [
-                { label: 'Add Sibling Before...', action: () => showAddTypeMenu(nodeId, 'before') },
-                { label: 'Add Sibling After...', action: () => showAddTypeMenu(nodeId, 'after') },
-                { label: 'Add Child...', action: () => showAddTypeMenu(nodeId, 'child') },
-                { sep: true },
+                ...(mouseMode ? [
+                    { label: 'Add Sibling Before...', action: () => showAddTypeMenu(nodeId, 'before') },
+                    { label: 'Add Sibling After...', action: () => showAddTypeMenu(nodeId, 'after') },
+                    { label: 'Add Child...', action: () => showAddTypeMenu(nodeId, 'child') },
+                    { sep: true },
+                ] : []),
                 { label: 'Select Parent', action: () => vscode.postMessage({ command: 'selectParent', nodeId }) },
                 { label: 'Select Element Below', action: () => vscode.postMessage({ command: 'selectBelow', col: col, row: row, currentId: nodeId }) },
-                { sep: true },
-                { label: 'Change Kind...', action: () => showKindMenu(nodeId) },
-                { label: 'Edit Content (double-click)', action: () => vscode.postMessage({ command: 'requestEditContent', nodeId }) },
-                { sep: true },
-                { label: 'Delete', action: () => deleteNode(nodeId) },
+                ...(mouseMode ? [
+                    { sep: true },
+                    { label: 'Change Kind...', action: () => showKindMenu(nodeId) },
+                    { label: 'Edit Content (double-click)', action: () => vscode.postMessage({ command: 'requestEditContent', nodeId }) },
+                    { sep: true },
+                    { label: 'Delete', action: () => deleteNode(nodeId) },
+                ] : []),
             ];
 
             for (const item of items) {
@@ -1277,7 +1317,7 @@ export class PreviewPanel {
 
         // Delete key
         document.addEventListener('keydown', e => {
-            if (e.key === 'Delete' && selectedNodeId && editOverlay.style.display === 'none') {
+            if (e.key === 'Delete' && selectedNodeId && mouseMode && editOverlay.style.display === 'none') {
                 e.preventDefault();
                 deleteNode(selectedNodeId);
             }
@@ -1292,6 +1332,7 @@ export class PreviewPanel {
         }
 
         function deleteSelected() {
+            if (!mouseMode) return;
             if (selectedNodeId) {
                 deleteNode(selectedNodeId);
             }
@@ -1316,6 +1357,7 @@ export class PreviewPanel {
         }
 
         function addElementNear(kind, targetNodeId, position) {
+            if (!mouseMode) return;
             vscode.postMessage({ command: 'addNode', kind, targetNodeId, position });
         }
     </script>
